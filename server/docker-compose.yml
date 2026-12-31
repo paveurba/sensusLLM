@@ -1,0 +1,22 @@
+# The pilot server. Settings and secrets come from .env (copy .env.example); .env is never committed.
+services:
+  sensusllm:
+    build: .
+    image: sensusllm-server:pilot
+    container_name: sensusllm
+    env_file: .env
+    ports:
+      - "127.0.0.1:${PORT:-8095}:8080"      # only this machine; put your own HTTPS proxy in front for the car
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777,uid=10001
+      - /state:size=256m,mode=0700,uid=10001   # agents' homes (codex refuses a home under /tmp)
+    volumes:
+      - codex-home:/codex-home              # optional ChatGPT login for codex (auth.json), see .env.example
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 700m
+    pids_limit: 256
+    restart: unless-stopped
+volumes:
+  codex-home:

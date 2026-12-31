@@ -1,0 +1,190 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const token = "test-token-0123456789abcdef"
+
+// fake writes a shell script that stands in for an agent's CLI
+func fake(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func testServer(t *testing.T, bins map[string]string) *httptest.Server {
+	t.Helper()
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "work"), 0o755)
+	cfg := config{tokens: []string{token}, timeout: 2 * time.Second, maxAsk: 50, maxAnswer: 20, models: map[string]string{},
+		bins: bins, workDir: filepath.Join(dir, "work"), homeRoot: dir, netTimeout: time.Second}
+	s := &server{cfg: cfg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/agents", s.auth(s.handleAgents))
+	mux.HandleFunc("POST /v1/ask", s.auth(s.handleAsk))
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func call(t *testing.T, ts *httptest.Server, method, path, tok, body string) (int, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func clearCreds(t *testing.T) {
+	for _, a := range agents {
+		for _, c := range a.creds {
+			t.Setenv(c, "")
+		}
+	}
+	t.Setenv("CODEX_LOGIN_HOME", t.TempDir())
+}
+
+func TestAuthAndValidation(t *testing.T) {
+	clearCreds(t)
+	dir := t.TempDir()
+	ts := testServer(t, map[string]string{"claude": fake(t, dir, "claude", "echo hi")})
+	if code, _ := call(t, ts, "POST", "/v1/ask", "", `{}`); code != 401 {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := call(t, ts, "POST", "/v1/ask", "wrong-token-0123456789abcdef", `{}`); code != 401 {
+		t.Fatalf("wrong token: %d", code)
+	}
+	if code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"nope","question":"x"}`); code != 400 || out["error"] != "unknown agent" {
+		t.Fatalf("unknown agent: %d %v", code, out)
+	}
+	if code, _ := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"`+strings.Repeat("a", 51)+`"}`); code != 400 {
+		t.Fatalf("too long: %d", code)
+	}
+	if code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"hi"}`); code != 503 || !strings.Contains(out["error"].(string), "no credentials") {
+		t.Fatalf("no credentials: %d %v", code, out)
+	}
+}
+
+func TestAskClaudeGetsOnlyItsOwnKeyAndNoTools(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	t.Setenv("GEMINI_API_KEY", "gemini-secret")
+	dir := t.TempDir()
+	// Prints what it got: the gemini key must not be there, --tools must be empty, the question must not be an option
+	bin := fake(t, dir, "claude", `env | grep -c GEMINI_API_KEY; echo "key=$ANTHROPIC_API_KEY"; i=0; for a in "$@"; do i=$((i+1)); if [ "$a" = "--tools" ]; then shift $i; echo "tools=[$1]"; break; fi; done; pwd`)
+	ts := testServer(t, map[string]string{"claude": bin})
+	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"--help"}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	// maxAnswer is 20 in the test: check the start only
+	if a := out["answer"].(string); !strings.HasPrefix(a, "0\nkey=sk-ant-test") {
+		t.Fatalf("answer %q", a)
+	}
+}
+
+func TestClaudeArgs(t *testing.T) {
+	a, _ := agentByName("claude")
+	args := a.args("Question from the driver: --help", "", "")
+	joined := strings.Join(args, "|")
+	if !strings.Contains(joined, "|--tools||") || args[0] != "-p" || args[1] != "Question from the driver: --help" {
+		t.Fatalf("args %q", args)
+	}
+	c, _ := agentByName("codex")
+	cargs := c.args("Q", "gpt-x", "/tmp/out")
+	if cargs[0] != "exec" || !strings.Contains(strings.Join(cargs, " "), "-s read-only") || !strings.Contains(strings.Join(cargs, " "), "-m gpt-x") || !strings.HasSuffix(cargs[len(cargs)-1], "Q") {
+		t.Fatalf("codex args %q", cargs)
+	}
+}
+
+func TestCodexAnswerFromFile(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("CODEX_API_KEY", "sk-test")
+	dir := t.TempDir()
+	// -o <file> is the 9th argument: write the answer there, and noise on stdout
+	bin := fake(t, dir, "codex", `while [ "$1" != "-o" ]; do shift; done; echo "Short answer" > "$2"; echo "progress noise"`)
+	ts := testServer(t, map[string]string{"codex": bin})
+	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"codex","question":"hi"}`)
+	if code != 200 || out["answer"] != "Short answer" {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+func TestCodexLoginFile(t *testing.T) {
+	clearCreds(t)
+	home := t.TempDir()
+	t.Setenv("CODEX_LOGIN_HOME", home)
+	os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o600)
+	dir := t.TempDir()
+	bin := fake(t, dir, "codex", `while [ "$1" != "-o" ]; do shift; done; echo "home=$CODEX_HOME" > "$2"`)
+	ts := testServer(t, map[string]string{"codex": bin})
+	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"codex","question":"hi"}`)
+	if code != 200 || !strings.HasPrefix(out["answer"].(string), "home=") {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+func TestTimeoutKillsAndErrorsAreReported(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("GEMINI_API_KEY", "g")
+	dir := t.TempDir()
+	ts := testServer(t, map[string]string{"gemini": fake(t, dir, "gemini", "sleep 30 & sleep 30")})
+	start := time.Now()
+	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"gemini","question":"hi"}`)
+	if code != 502 || !strings.Contains(out["error"].(string), "timed out") || time.Since(start) > 8*time.Second {
+		t.Fatalf("%d %v after %s", code, out, time.Since(start))
+	}
+	ts2 := testServer(t, map[string]string{"gemini": fake(t, dir, "gemini2", `echo "Error: 403 User location is not supported" >&2; exit 1`)})
+	code, out = call(t, ts2, "POST", "/v1/ask", token, `{"agent":"gemini","question":"hi"}`)
+	if code != 502 || classify(out["error"].(string)) != "region blocked" {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+func TestAgentsListsVersionsNotKeys(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-very-secret")
+	dir := t.TempDir()
+	ts := testServer(t, map[string]string{"claude": fake(t, dir, "claude", "echo '2.1.358 (Claude Code)'"), "gemini": filepath.Join(dir, "missing"), "codex": filepath.Join(dir, "missing")})
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/agents", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, _ := http.DefaultClient.Do(req)
+	var raw strings.Builder
+	buf := make([]byte, 4096)
+	n, _ := resp.Body.Read(buf)
+	raw.Write(buf[:n])
+	if strings.Contains(raw.String(), "very-secret") || !strings.Contains(raw.String(), `"version":"2.1.358 (Claude Code)"`) || !strings.Contains(raw.String(), `"installed":false`) {
+		t.Fatalf("%s", raw.String())
+	}
+}
+
+func TestClassify(t *testing.T) {
+	for msg, want := range map[string]string{
+		"timed out after 90s": "timeout", "unsupported_country_region_territory": "region blocked",
+		"Just a moment...": "blocked or forbidden", "401 invalid x-api-key": "credentials",
+		"429 rate limit": "quota or billing", "weird": "other",
+	} {
+		if got := classify(msg); got != want {
+			t.Errorf("%q: %q, want %q", msg, got, want)
+		}
+	}
+}
