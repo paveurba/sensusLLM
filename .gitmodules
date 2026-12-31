@@ -1,0 +1,3 @@
+[submodule "radio/kit"]
+	path = radio/kit
+	url = https://github.com/AYastrebov/sensus-kit

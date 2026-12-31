@@ -16,6 +16,18 @@ What it is worth: **little while driving** (ChatGPT already has a CarPlay app, S
 | 5 | Actions with confirmation (Open, then Act), each a separate review | — |
 | — | Installs, owner mode: **out of the first design** **(review)**; reconsider only after 3–5 work | — |
 
+**Where it stands (2026-12-31).** 0 is done on deb (`llm.upanet.org`, Claude only). For 1, the log receiver runs behind nginx and is waiting for the car. For 2, `radio/` (SensusLLM, Homebrew, PackageID 0x6C) is built and in this repository's store. It does not yet do the HMI events or reconnects, and it has run only in the kit's simulator. There the real ARM program gets through to `llm.upanet.org` with a checked certificate, and the server refuses a token that is not real.
+
+A second Codex review, of all parts, found these, now fixed:
+- Two radio buffer overflows: a long error text from the server, and a long stick name.
+- Incomplete or broken TLS replies were used.
+- The JSON reading was loose. It now follows the grammar.
+- A DNS lookup that timed out could run beside the next one.
+- The firewall rule for all programs stayed open for a whole job. It now lasts only for the lookup and the connection.
+- The server's queue ignored the timeout. It now waits at most `QUEUE_WAIT_SECONDS` and answers 503 "busy", with the question given back to the limits.
+- The CLIs' raw error output went to the radio. Now only its kind does.
+- Gemini and Codex run only if named in `ENABLED_AGENTS`, because they keep some tools and share the container. They should get their own containers before they are enabled.
+
 ## The pilot server (milestone 0)
 
 - Go service in Docker; the image installs the native CLIs at pinned versions (Claude Code, Gemini CLI, Codex). It runs them, it does not call the providers' APIs itself.
@@ -56,7 +68,9 @@ radio app (Windows CE) ──TLS, outgoing only──▶ owner's server (Docker)
 
 ### TLS on the radio **(review)**
 
-The radio code compiles only parts of BearSSL (`int`, `hash`, `kdf`, `mac`, `codec`, `symcipher`, `ec`, `rand`: `build.py` in SensusCarPlay); the TLS engine (`ssl`), certificate checking (`x509`) and RSA are **not** in its `third_party/bearssl`. Needed: add them; check the chain, the host name and the validity time; fail closed; use `CeGenRandom` for randomness and fail if it fails; plan how trust anchors get updated and what happens when the clock is wrong. TLS 1.2 only (BearSSL); the server's proxy must keep TLS 1.2 on.
+**Done in `radio/` (simulator only):** all of BearSSL (from Slint Showcase's build, which ran in a car), 10 trust anchors including ISRG X1 and X2, host name and time checks, fail closed on any TLS or framing error, and `CeGenRandom` with failure handling. Still open: how trust anchors get updated, and a clock that is wrong.
+
+The SensusCarPlay code compiles only parts of BearSSL (`int`, `hash`, `kdf`, `mac`, `codec`, `symcipher`, `ec`, `rand`: `build.py` in SensusCarPlay); the TLS engine (`ssl`), certificate checking (`x509`) and RSA are **not** in its `third_party/bearssl`. Needed: add them; check the chain, the host name and the validity time; fail closed; use `CeGenRandom` for randomness and fail if it fails; plan how trust anchors get updated and what happens when the clock is wrong. TLS 1.2 only (BearSSL); the server's proxy must keep TLS 1.2 on.
 
 ### Pairing **(review)**
 

@@ -33,7 +33,8 @@ func testServerLimited(t *testing.T, bins map[string]string, perMinute int) *htt
 	dir := t.TempDir()
 	os.Mkdir(filepath.Join(dir, "work"), 0o755)
 	cfg := config{tokens: []string{token}, timeout: 2 * time.Second, maxAsk: 50, maxAnswer: 20, models: map[string]string{},
-		bins: bins, workDir: filepath.Join(dir, "work"), homeRoot: dir, netTimeout: time.Second, perMinute: perMinute, perDay: 1000}
+		bins: bins, workDir: filepath.Join(dir, "work"), homeRoot: dir, netTimeout: time.Second, perMinute: perMinute, perDay: 1000,
+		queueWait: time.Second, enabled: map[string]bool{"claude": true, "gemini": true, "codex": true}}
 	s := &server{cfg: cfg}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/agents", s.auth(s.handleAgents))
@@ -155,14 +156,76 @@ func TestTimeoutKillsAndErrorsAreReported(t *testing.T) {
 	ts := testServer(t, map[string]string{"gemini": fake(t, dir, "gemini", "sleep 30 & sleep 30")})
 	start := time.Now()
 	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"gemini","question":"hi"}`)
-	if code != 502 || !strings.Contains(out["error"].(string), "timed out") || time.Since(start) > 8*time.Second {
+	if code != 502 || out["kind"] != "timeout" || time.Since(start) > 8*time.Second {
 		t.Fatalf("%d %v after %s", code, out, time.Since(start))
 	}
 	ts2 := testServer(t, map[string]string{"gemini": fake(t, dir, "gemini2", `echo "Error: 403 User location is not supported" >&2; exit 1`)})
 	code, out = call(t, ts2, "POST", "/v1/ask", token, `{"agent":"gemini","question":"hi"}`)
-	if code != 502 || classify(out["error"].(string)) != "region blocked" {
+	if code != 502 || out["kind"] != "region blocked" || strings.Contains(out["error"].(string), "location") {
 		t.Fatalf("%d %v", code, out)
 	}
+}
+
+// what a failing CLI prints never reaches the caller: only its kind
+func TestFailedCLIOutputStaysOnTheServer(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-very-secret")
+	dir := t.TempDir()
+	ts := testServer(t, map[string]string{"claude": fake(t, dir, "claude", `echo "request: $* key=$ANTHROPIC_API_KEY" >&2; exit 1`)})
+	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"private words"}`)
+	if code != 502 || out["error"] != "claude failed: other" {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+// a second question waits at most queueWait, gets 503, and is not counted against the limit
+func TestBusyServerSaysSoAndRefunds(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("ANTHROPIC_API_KEY", "k")
+	dir := t.TempDir()
+	ts := testServerLimited(t, map[string]string{"claude": fake(t, dir, "claude", "sleep 1.5; echo slow")}, 2)
+	done := make(chan int)
+	go func() {
+		c, _ := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"one"}`)
+		done <- c
+	}()
+	time.Sleep(100 * time.Millisecond)
+	code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"two"}`)
+	if code != 503 || out["kind"] != "busy" {
+		t.Fatalf("second: %d %v", code, out)
+	}
+	if c := <-done; c != 200 {
+		t.Fatalf("first: %d", c)
+	}
+	// two per minute: the busy one was given back, so one more fits
+	if code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"three"}`); code != 200 {
+		t.Fatalf("third: %d %v", code, out)
+	}
+}
+
+// an agent that is not in ENABLED_AGENTS is not run, credentials or not
+func TestOnlyEnabledAgentsRun(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("GEMINI_API_KEY", "g")
+	t.Setenv("ENABLED_AGENTS", "")
+	if c := loadConfig(); !c.enabled["claude"] || c.enabled["gemini"] || c.enabled["codex"] {
+		t.Fatalf("default: %v", c.enabled)
+	}
+	t.Setenv("ENABLED_AGENTS", "claude, Gemini")
+	if c := loadConfig(); !c.enabled["gemini"] || c.enabled["codex"] {
+		t.Fatalf("named: %v", c.enabled)
+	}
+	dir := t.TempDir()
+	ts := testServer(t, map[string]string{"gemini": fake(t, dir, "gemini", "echo ran")})
+	// the test server enables all; a server without gemini in the list refuses it
+	s := &server{cfg: config{enabled: map[string]bool{"claude": true}, maxAsk: 50, perMinute: 9, perDay: 9}}
+	req := httptest.NewRequest("POST", "/v1/ask", strings.NewReader(`{"agent":"gemini","question":"hi"}`))
+	rec := httptest.NewRecorder()
+	s.handleAsk(rec, req)
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "not enabled") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	_ = ts
 }
 
 func TestAgentsListsVersionsNotKeys(t *testing.T) {

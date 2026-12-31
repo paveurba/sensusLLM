@@ -1,0 +1,13 @@
+# sensusllm.conf: put it in the top folder of a USB stick, then tap "Load from USB" in SensusLLM and "Use it".
+# UTF-8, one key=value a line. The app keeps a copy on the unit, so the stick may go afterwards.
+# The token is private: whoever has it can ask your server. Delete the file from the stick when done.
+
+# the host name of your sensusLLM server (server/ in this repository), HTTPS on port 443
+server=llm.example.com
+# one of CAR_TOKENS in the server's .env: at least 24 characters
+token=put-the-car-token-here-000000
+# claude, gemini or codex: one that has credentials on the server
+agent=claude
+# up to four questions, one a button; without any the app has two of its own
+question=Say hello to the driver in one short sentence.
+question=Сколько километров от Риги до Вильнюса?

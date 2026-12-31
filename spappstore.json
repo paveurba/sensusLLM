@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "name": "sensusLLM",
+  "apps": [
+    {
+      "id": "0x0000006C",
+      "name": "SensusLLM",
+      "version": "0.1.0-beta",
+      "versionCode": 1,
+      "summary": "Beta, not yet tried in a car. Ask an AI agent on your own server (sensusLLM) from the centre display, and test the way to it.",
+      "author": "paveurba",
+      "url": "packages/0x0000006C-0.1.0-beta.zip",
+      "size": 109694,
+      "sha256": "06eda4610674e4bd7a15d51ad59ffa89aa06a6637094620ff29c3a7480ae72fc",
+      "ihu": [
+        "3.2"
+      ],
+      "versions": []
+    }
+  ]
+}
