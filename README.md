@@ -62,8 +62,8 @@ All calls except `/health` need `Authorization: Bearer <token>`.
 The car reaches the server only over HTTPS on port 443, with a certificate that a public root signs (the radio trusts ISRG X1 and X2 of Let's Encrypt and 8 others; TLS 1.2). The container listens on 127.0.0.1 only, so put nginx in front of it:
 
 1. A DNS name for the server, such as `llm.example.com`, with an A record to its address.
-2. `sed s/llm.example.com/YOUR.NAME/g deploy/nginx.conf.example > /etc/nginx/sites-enabled/YOUR.NAME` (it keeps TLS 1.2 on, limits requests, and serves only `/health`, `/v1/` and `/files/`). Create `/etc/nginx/sensusllm-logs.conf` as in "The radio's logs" below, or remove its `include` and `/files/` block.
-3. A certificate: `certbot certonly --webroot -w /var/www/certbot -d YOUR.NAME`, then `nginx -t && systemctl reload nginx`.
+2. The certificate first, since nginx refuses an HTTPS server whose certificate does not exist yet. Use either `certbot certonly --standalone -d YOUR.NAME` while nothing listens on port 80, or, with nginx already running, a site that is only the example's first `server` block (port 80, `/.well-known/acme-challenge/` from `/var/www/certbot`) and then `certbot certonly --webroot -w /var/www/certbot -d YOUR.NAME`.
+3. Then the whole site: `sed s/llm.example.com/YOUR.NAME/g deploy/nginx.conf.example > /etc/nginx/sites-enabled/YOUR.NAME` (it keeps TLS 1.2 on, limits requests, and serves only `/health`, `/v1/` and `/files/`). Create `/etc/nginx/sensusllm-logs.conf` as in "The radio's logs" below, or remove its `include` and `/files/` block. Then `nginx -t && systemctl reload nginx`. Certbot renews the certificate by itself through the same webroot.
 4. Check from another computer: `curl https://YOUR.NAME/health` gives `{"ok":true}`, and `curl https://YOUR.NAME/v1/agents` without a token gives 401.
 
 Give each car a token of its own in `CAR_TOKENS`, and remove a token when its car or stick is lost.
