@@ -25,10 +25,15 @@ func fake(t *testing.T, dir, name, body string) string {
 
 func testServer(t *testing.T, bins map[string]string) *httptest.Server {
 	t.Helper()
+	return testServerLimited(t, bins, 100)
+}
+
+func testServerLimited(t *testing.T, bins map[string]string, perMinute int) *httptest.Server {
+	t.Helper()
 	dir := t.TempDir()
 	os.Mkdir(filepath.Join(dir, "work"), 0o755)
 	cfg := config{tokens: []string{token}, timeout: 2 * time.Second, maxAsk: 50, maxAnswer: 20, models: map[string]string{},
-		bins: bins, workDir: filepath.Join(dir, "work"), homeRoot: dir, netTimeout: time.Second}
+		bins: bins, workDir: filepath.Join(dir, "work"), homeRoot: dir, netTimeout: time.Second, perMinute: perMinute, perDay: 1000}
 	s := &server{cfg: cfg}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/agents", s.auth(s.handleAgents))
@@ -186,5 +191,47 @@ func TestClassify(t *testing.T) {
 		if got := classify(msg); got != want {
 			t.Errorf("%q: %q, want %q", msg, got, want)
 		}
+	}
+}
+
+func TestLimits(t *testing.T) {
+	s := &server{cfg: config{perMinute: 2, perDay: 3}}
+	now := time.Date(2026, 12, 31, 23, 58, 0, 0, time.UTC)
+	for i, want := range []bool{true, true, false} {
+		if ok, _ := s.allow("a", now); ok != want {
+			t.Fatalf("question %d in the minute: %v", i+1, ok)
+		}
+	}
+	if ok, _ := s.allow("b", now); !ok {
+		t.Fatal("another token has its own limit")
+	}
+	if ok, _ := s.allow("a", now.Add(time.Minute)); !ok {
+		t.Fatal("a new minute")
+	}
+	if ok, why := s.allow("a", now.Add(90*time.Second)); ok || why != "daily limit reached" {
+		t.Fatalf("fourth of the day: %v %q", ok, why)
+	}
+	if ok, _ := s.allow("a", now.Add(3*time.Minute)); !ok {
+		t.Fatal("a new day (UTC) starts over")
+	}
+}
+
+func TestTooManyGets429(t *testing.T) {
+	clearCreds(t)
+	t.Setenv("ANTHROPIC_API_KEY", "k")
+	dir := t.TempDir()
+	ts := testServerLimited(t, map[string]string{"claude": fake(t, dir, "claude", "echo ok")}, 1)
+	if code, _ := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"a"}`); code != 200 {
+		t.Fatalf("first: %d", code)
+	}
+	if code, out := call(t, ts, "POST", "/v1/ask", token, `{"agent":"claude","question":"b"}`); code != 429 {
+		t.Fatalf("second: %d %v", code, out)
+	}
+}
+
+func TestTokenIDIsShortAndNotTheToken(t *testing.T) {
+	id := tokenID(token)
+	if len(id) != 8 || strings.Contains(token, id) {
+		t.Fatalf("%q", id)
 	}
 }

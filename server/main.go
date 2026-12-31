@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,8 @@ type config struct {
 	workDir    string
 	homeRoot   string
 	netTimeout time.Duration
+	perMinute  int // questions per token and minute
+	perDay     int // questions per token and day (UTC)
 }
 
 func env(name, def string) string {
@@ -56,6 +60,8 @@ func loadConfig() config {
 		workDir:    env("WORK_DIR", "/work"),
 		homeRoot:   env("HOME_ROOT", os.TempDir()),
 		netTimeout: 8 * time.Second,
+		perMinute:  envInt("LIMIT_PER_MINUTE", 6),
+		perDay:     envInt("LIMIT_PER_DAY", 200),
 	}
 	for _, t := range strings.Split(os.Getenv("CAR_TOKENS"), ",") {
 		if t = strings.TrimSpace(t); len(t) >= 24 { // short tokens are refused, not used
@@ -72,6 +78,47 @@ func loadConfig() config {
 type server struct {
 	cfg  config
 	busy sync.Mutex // one agent at a time
+
+	mu    sync.Mutex
+	usage map[string]*use // token id → what it used
+}
+
+type use struct {
+	minute, day     int64 // which minute and day the counts are for
+	inMinute, inDay int
+}
+
+// tokenID: a short name for a token, for the log and the limits; never the token itself
+func tokenID(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:4]) }
+
+// allow counts one question for the token; false: over its limit for this minute or this day
+func (s *server) allow(id string, now time.Time) (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usage == nil {
+		s.usage = map[string]*use{}
+	}
+	u := s.usage[id]
+	if u == nil {
+		u = &use{}
+		s.usage[id] = u
+	}
+	m, d := now.Unix()/60, now.UTC().Unix()/86400
+	if u.minute != m {
+		u.minute, u.inMinute = m, 0
+	}
+	if u.day != d {
+		u.day, u.inDay = d, 0
+	}
+	switch {
+	case u.inDay >= s.cfg.perDay:
+		return false, "daily limit reached"
+	case u.inMinute >= s.cfg.perMinute:
+		return false, "too many questions, wait a minute"
+	}
+	u.inMinute++
+	u.inDay++
+	return true, ""
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -80,26 +127,34 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (s *server) authorized(r *http.Request) bool {
+// authorized: the id of the request's token, "" if it has none of ours
+func (s *server) authorized(r *http.Request) string {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || got == "" {
-		return false
+		return ""
 	}
-	for _, t := range s.cfg.tokens {
+	found := ""
+	for _, t := range s.cfg.tokens { // every token is compared, so the time says nothing about which one matched
 		if subtle.ConstantTimeCompare([]byte(got), []byte(t)) == 1 {
-			return true
+			found = tokenID(t)
 		}
 	}
-	return false
+	return found
 }
+
+type ctxKey struct{}
+
+func idOf(r *http.Request) string { id, _ := r.Context().Value(ctxKey{}).(string); return id }
 
 func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorized(r) {
+		id := s.authorized(r)
+		if id == "" {
+			log.Printf("refused: no valid token, from %s", r.Header.Get("X-Real-IP"))
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 	}
 }
 
@@ -148,7 +203,12 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": a.name + " has no credentials on this server"})
 		return
 	}
-	res := s.ask(r.Context(), a, q)
+	if ok, why := s.allow(idOf(r), time.Now()); !ok {
+		log.Printf("limit token=%s: %s", idOf(r), why)
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": why})
+		return
+	}
+	res := s.ask(r.Context(), idOf(r), a, q)
 	code := http.StatusOK
 	if res.Error != "" {
 		code = http.StatusBadGateway
@@ -163,8 +223,10 @@ func (s *server) handleCheck(w http.ResponseWriter, r *http.Request) {
 		item := map[string]any{"agent": a.name, "network": probe(r.Context(), a, s.cfg.netTimeout)}
 		if !s.hasCred(a) {
 			item["answer"] = "skipped: no credentials"
+		} else if ok, why := s.allow(idOf(r), time.Now()); !ok {
+			item["error"], item["kind"] = why, "limit"
 		} else {
-			res := s.ask(r.Context(), a, "Reply with exactly the word OK and nothing else.")
+			res := s.ask(r.Context(), idOf(r), a, "Reply with exactly the word OK and nothing else.")
 			item["ms"] = res.Ms
 			if res.Error != "" {
 				item["error"], item["kind"] = res.Error, classify(res.Error)
@@ -184,7 +246,7 @@ type askResult struct {
 	Ms     int64  `json:"ms"`
 }
 
-func (s *server) ask(ctx context.Context, a agent, question string) askResult {
+func (s *server) ask(ctx context.Context, tok string, a agent, question string) askResult {
 	s.busy.Lock()
 	defer s.busy.Unlock()
 	start := time.Now()
@@ -201,7 +263,7 @@ func (s *server) ask(ctx context.Context, a agent, question string) askResult {
 		res.Answer = trim(answer, s.cfg.maxAnswer)
 	}
 	// Only lengths and timing: questions and answers stay out of the log
-	log.Printf("ask agent=%s question_chars=%d answer_chars=%d ms=%d error=%t", a.name, len([]rune(question)), len([]rune(res.Answer)), res.Ms, res.Error != "")
+	log.Printf("ask token=%s agent=%s question_chars=%d answer_chars=%d ms=%d error=%t", tok, a.name, len([]rune(question)), len([]rune(res.Answer)), res.Ms, res.Error != "")
 	return res
 }
 
