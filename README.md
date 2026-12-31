@@ -56,6 +56,14 @@ All calls except `/health` need `Authorization: Bearer <token>`.
 | Gemini CLI | `GEMINI_API_KEY` |
 | Codex | `CODEX_API_KEY`, or a ChatGPT login: copy `auth.json` from `codex login` into the `codex-home` volume |
 
+### The radio's logs
+
+The same compose file runs [tusd](https://github.com/tus/tusd), which receives the logs that the [RemoteLogger](https://github.com/aaayd/SensusRemoteLogger) app (by aaayd, installed separately from Homebrew; its own licence) sends from the head unit. nginx checks the car's token in front of it (see `deploy/nginx.conf.example`); the logs land in `server/data/car-logs`, which is not in git.
+
+1. `mkdir -p data/car-logs && sudo chown -R 1000:1000 data`, then `docker compose up -d logs`.
+2. Make a token of 16 small letters (RemoteLogger wants exactly that) and put it into `/etc/nginx/sensusllm-logs.conf` as in the example; reload nginx.
+3. In the car: RemoteLogger > Settings: server `llm.example.com` (the app adds `https://` and `/files/`), and the token.
+
 ### How the agents are kept in their box
 
 - Each CLI runs with no tools (`claude --tools ""`, `codex exec -s read-only`, `gemini` without `--yolo`), in an empty, read-only working folder, with a home of its own and only its own credentials in its environment.

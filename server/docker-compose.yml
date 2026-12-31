@@ -18,5 +18,21 @@ services:
     mem_limit: 700m
     pids_limit: 256
     restart: unless-stopped
+  # Receiver for the radio's logs, sent by the RemoteLogger app (github.com/aaayd/SensusRemoteLogger) over the tus protocol.
+  # nginx checks the car's token in front of it (deploy/nginx.conf.example); the logs land in ./data/car-logs.
+  logs:
+    image: tusproject/tusd:v2.10.4
+    container_name: sensusllm-logs
+    command: ["-host", "0.0.0.0", "-port", "8080", "-base-path", "/files/", "-upload-dir", "/srv/tusd-data/car-logs",
+              "-behind-proxy", "-disable-download", "-disable-termination", "-disable-cors", "-max-size", "104857600"]
+    ports:
+      - "127.0.0.1:${LOGS_PORT:-8096}:8080"
+    volumes:
+      - ./data:/srv/tusd-data              # owned by uid 1000 (tusd): mkdir -p data/car-logs && chown -R 1000:1000 data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    restart: unless-stopped
 volumes:
   codex-home:

@@ -2,6 +2,8 @@
 .env
 *.env
 !.env.example
+# logs from the car
+/server/data/
 # built things
 /server/sensusllm
 out/

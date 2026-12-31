@@ -1,6 +1,10 @@
 # nginx in front of the sensusLLM server: HTTPS for the car. Replace llm.example.com with your name, get a certificate
 # (certbot certonly --webroot -w /var/www/certbot -d llm.example.com), put this in sites-enabled, nginx -t, reload.
 limit_req_zone $binary_remote_addr zone=sensusllm:1m rate=20r/m;
+limit_req_zone $binary_remote_addr zone=sensusllm_logs:1m rate=240r/m;
+# The car's RemoteLogger token (16 small letters), kept outside git in a file only root reads, e.g.
+#   map $http_authorization $sensusllm_logs_ok { default 0; "Bearer abcdefghijklmnop" 1; }
+include /etc/nginx/sensusllm-logs.conf;
 
 server {
     listen 80;
@@ -32,6 +36,19 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_read_timeout 150s;
+    }
+    # The radio's logs (RemoteLogger app → tusd). The app types "llm.example.com" and adds /files/ itself.
+    location /files/ {
+        if ($sensusllm_logs_ok = 0) { return 401; }
+        limit_req zone=sensusllm_logs burst=120 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8096;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        client_max_body_size 10m;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
     }
     location / { return 404; }
 }
