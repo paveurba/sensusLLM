@@ -11,10 +11,13 @@ server/                 the pilot server (Go), with the agent CLIs installed in 
   Dockerfile            pinned CLI versions (CLAUDE_CODE_VERSION, GEMINI_CLI_VERSION, CODEX_VERSION)
   docker-compose.yml    reads .env; listens on 127.0.0.1 only
   .env.example          every setting, empty, with comments (copy to .env; .env is never committed)
+  deploy/nginx.conf.example   HTTPS in front of the server and the log receiver
 radio/                  the radio app SensusLLM (Homebrew, PackageID 0x6C): see radio/README.md
+  sensusllm.conf.example      what goes on the USB stick for the car
 spappstore.json         this repository as a Homebrew store, with the packages in packages/
 tools/ask.sh            test client: ask an agent, list agents, run the check
-docs/plan.md            the plan and the review
+tools/store.py          puts a new radio package into spappstore.json and packages/
+docs/plan.md            the plan, the reviews, where it stands
 ```
 
 ## In the car
@@ -53,6 +56,17 @@ All calls except `/health` need `Authorization: Bearer <token>`.
 | `GET /v1/agents` | each agent: installed, version, credentials set (never the credentials), model |
 | `POST /v1/ask` `{"agent":"claude","question":"..."}` | `{"agent","answer","ms"}`; or `{"error","kind"}` with 502 when the agent fails (only the kind, such as `credentials` or `timeout`, never the CLI's own output), 503 when another question runs longer than `QUEUE_WAIT_SECONDS` or the agent is not enabled, 429 over the limits |
 | `POST /v1/check` | per agent: does its API answer this server (or a Cloudflare check), and a one-word test answer |
+
+### Put it on the internet
+
+The car reaches the server only over HTTPS on port 443, with a certificate that a public root signs (the radio trusts ISRG X1 and X2 of Let's Encrypt and 8 others; TLS 1.2). The container listens on 127.0.0.1 only, so put nginx in front of it:
+
+1. A DNS name for the server, such as `llm.example.com`, with an A record to its address.
+2. `sed s/llm.example.com/YOUR.NAME/g deploy/nginx.conf.example > /etc/nginx/sites-enabled/YOUR.NAME` (it keeps TLS 1.2 on, limits requests, and serves only `/health`, `/v1/` and `/files/`). Create `/etc/nginx/sensusllm-logs.conf` as in "The radio's logs" below, or remove its `include` and `/files/` block.
+3. A certificate: `certbot certonly --webroot -w /var/www/certbot -d YOUR.NAME`, then `nginx -t && systemctl reload nginx`.
+4. Check from another computer: `curl https://YOUR.NAME/health` gives `{"ok":true}`, and `curl https://YOUR.NAME/v1/agents` without a token gives 401.
+
+Give each car a token of its own in `CAR_TOKENS`, and remove a token when its car or stick is lost.
 
 ### Credentials
 
