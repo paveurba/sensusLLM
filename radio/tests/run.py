@@ -105,7 +105,7 @@ def page():
     p = app.page()
     if p.bad: return p.result()
     for s in ('tested', 'asked', 'loaded', 'chosen'): p.hear(s)
-    p.expect('at first', p.find('where').property('text').startswith('No server yet'), True)
+    p.expect('at first', p.find('where').property('text').startswith('Needs your own sensusLLM server'), True)
     im = p.shot('tile')
     p.outside(im, (4, 600), (300, 315), (300, 900))
     p.tap('load')

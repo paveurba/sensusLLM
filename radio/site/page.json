@@ -3,7 +3,7 @@
   "ink": "#0f1c26",
   "accent": "#2f6690",
   "headline": "SensusLLM for your Volvo's Sensus screen",
-  "lead": "Beta. Ask an AI agent on your own server from the centre display, and let it check the radio.",
+  "lead": "Ask an AI agent on your own sensusLLM server from the centre display. It needs that server and its token: without them it does nothing.",
   "hero": {
     "image": "icons/tile.png",
     "alt": "The icon of SensusLLM"

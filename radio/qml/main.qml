@@ -67,12 +67,12 @@ Item {
             objectName: "where"
             x: root.margin; y: 14
             width: parent.width - 2 * root.margin - (root.full ? 0 : 96)
-            text: root.configured ? "Server: " + root.server : "No server yet. Put sensusllm.conf on a USB stick, then Load from USB."
+            text: root.configured ? "Server: " + root.server : "Needs your own sensusLLM server: github.com/paveurba/sensusLLM. Then put sensusllm.conf with its token on a USB stick and tap Load from USB."
             textFormat: Text.PlainText
             color: root.configured ? "#739fbf" : "#959595"
             font.pixelSize: 24
             wrapMode: Text.Wrap
-            maximumLineCount: 2
+            maximumLineCount: root.configured ? 2 : 3
             elide: Text.ElideRight
         }
         Row {
