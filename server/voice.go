@@ -51,8 +51,8 @@ func loadVoiceConfig() voiceConfig {
 	return voiceConfig{
 		base:     strings.TrimRight(env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"), "/"),
 		key:      strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		sttModel: env("GEMINI_STT_MODEL", "gemini-2.5-flash"),
-		ttsModel: env("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"),
+		sttModel: env("GEMINI_STT_MODEL", "gemini-3.5-flash-lite"),
+		ttsModel: env("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"),
 		voice:    env("GEMINI_VOICE", "Kore"),
 		timeout:  time.Duration(envInt("VOICE_TIMEOUT_SECONDS", 40)) * time.Second,
 	}
@@ -231,6 +231,9 @@ func (vc voiceConfig) speak(ctx context.Context, text string) ([]byte, int, erro
 			if err != nil {
 				return nil, 0, fmt.Errorf("gemini: bad audio")
 			}
+			if pcm, rate, ok := unwav(pcm); ok {
+				return pcm, rate, nil
+			}
 			rate, ok := pcmRate(p.InlineData.MimeType)
 			if !ok {
 				return nil, 0, fmt.Errorf("gemini: audio is not 16-bit PCM")
@@ -239,6 +242,36 @@ func (vc voiceConfig) speak(ctx context.Context, text string) ([]byte, int, erro
 		}
 	}
 	return nil, 0, fmt.Errorf("gemini: no audio")
+}
+
+// unwav takes the sound and its rate out of a 16-bit mono PCM WAV file, which the newer voice models send
+func unwav(b []byte) ([]byte, int, bool) {
+	if len(b) < 12 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
+		return nil, 0, false
+	}
+	rate := 0
+	for b = b[12:]; len(b) >= 8; {
+		id, size := string(b[:4]), int(binary.LittleEndian.Uint32(b[4:8]))
+		b = b[8:]
+		if id == "data" {
+			// a streamed file may give a size larger than the file
+			pcm := b[:min(size, len(b))]
+			return pcm[:len(pcm)&^1], rate, rate != 0 && len(pcm) > 1
+		}
+		if size > len(b) {
+			break
+		}
+		if id == "fmt " {
+			if size < 16 || binary.LittleEndian.Uint16(b[2:]) != 1 || binary.LittleEndian.Uint16(b[14:]) != 16 {
+				return nil, 0, false
+			}
+			if rate = int(binary.LittleEndian.Uint32(b[4:])); rate < 8000 || rate > 48000 {
+				return nil, 0, false
+			}
+		}
+		b = b[min(size+size&1, len(b)):]
+	}
+	return nil, 0, false
 }
 
 // pcmRate reads "audio/L16;codec=pcm;rate=24000"

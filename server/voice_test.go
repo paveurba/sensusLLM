@@ -176,3 +176,23 @@ func TestSpokenPart(t *testing.T) {
 		t.Fatalf("word cut: %q", got[len(got)-10:])
 	}
 }
+
+func TestUnwav(t *testing.T) {
+	pcm := []byte{1, 2, 3, 4}
+	file := wav(pcm, 24000)
+	if got, rate, ok := unwav(file); !ok || rate != 24000 || string(got) != string(pcm) {
+		t.Fatalf("plain: %v %d %v", got, rate, ok)
+	}
+	// another chunk of odd size before the sound, and a streamed file's endless size
+	extra := append(append([]byte{}, file[:36]...), "LIST\x03\x00\x00\x00abc\x00data\xff\xff\xff\xff\x01\x02\x03\x04"...)
+	if got, rate, ok := unwav(extra); !ok || rate != 24000 || string(got) != string(pcm) {
+		t.Fatalf("extra chunk: %v %d %v", got, rate, ok)
+	}
+	stereo := append([]byte{}, file...)
+	stereo[22] = 2
+	for name, b := range map[string][]byte{"pcm": pcm, "cut": file[:30], "no sound": file[:44], "stereo": stereo} {
+		if _, _, ok := unwav(b); ok {
+			t.Errorf("%s: taken as a WAV file", name)
+		}
+	}
+}
