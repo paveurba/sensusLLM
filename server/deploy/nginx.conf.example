@@ -37,6 +37,16 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_read_timeout 150s;
     }
+    # Talk: up to 30 s of 16 kHz sound (960 KB), then hearing, the agent and the spoken answer
+    location = /v1/voice {
+        limit_req zone=sensusllm burst=10 nodelay;
+        limit_req_status 429;
+        client_max_body_size 1m;
+        proxy_pass http://127.0.0.1:8095;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 240s;
+    }
     # The radio's logs (RemoteLogger app → tusd). The app types "llm.example.com" and adds /files/ itself.
     location /files/ {
         if ($sensusllm_logs_ok = 0) { return 401; }

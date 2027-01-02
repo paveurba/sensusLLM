@@ -4,3 +4,5 @@ tested()       llm_test
 asked(int)     llm_ask
 loaded()       llm_load
 chosen(int)    llm_choose
+talked()       llm_talk
+stopped()      llm_stop

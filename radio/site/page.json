@@ -3,23 +3,24 @@
   "ink": "#0f1c26",
   "accent": "#2f6690",
   "headline": "SensusLLM for your Volvo's Sensus screen",
-  "lead": "Ask an AI agent on your own sensusLLM server from the centre display. It needs that server and its token: without them it does nothing.",
+  "lead": "Ask an AI agent on your own sensusLLM server from the centre display, by voice or with fixed questions. It needs that server and its token: without them it does nothing.",
   "hero": {
     "image": "icons/tile.png",
     "alt": "The icon of SensusLLM"
   },
   "does": [
     "Asks an AI agent (Claude, Gemini or Codex) on your own sensusLLM server and shows the answer on the centre display.",
+    "Talk: tap, speak your question, and hear the answer through the car's speakers while it is shown on the screen (speech by Gemini on your server).",
     "Tests the way to the server step by step: clock, memory, the unit's network, DNS, TCP, TLS and the token, with a report on the USB stick.",
     "Takes the server and its token from sensusllm.conf on a USB stick, only after you confirm the server."
   ],
   "know": [
-    "**No car has run it yet.** It has run in a PC simulator only.",
-    "There is no keyboard yet: the questions are fixed in sensusllm.conf."
+    "The questions have run in a car with IHU 3.2. **Talk is new and has run in a PC simulator only.**",
+    "There is no keyboard yet: besides Talk, the questions are fixed in sensusllm.conf."
   ],
   "shots": [],
   "car": {
-    "3.2": "No report yet",
+    "3.2": "0.1.1-beta: the questions work. Talk: no report yet",
     "3.0 and 3.1": "No report yet"
   },
   "licence": "MIT"

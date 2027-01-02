@@ -23,11 +23,15 @@ Item {
     signal asked(int number)
     signal loaded()
     signal chosen(int yes)
+    signal talked()
+    signal stopped()                        // while Talk listens: send it now; while it speaks: quiet
     // what the program tells the page
     property int configured: 0              // a server and a token are set
     property string server: ""
     property string questions: ""           // one a line
-    property int busy: 0                    // 0 nothing, 1 the test, 2 a question, 3 the USB stick
+    property int busy: 0                    // 0 nothing, 1 the test, 2 a question, 3 the USB stick, 4 Talk
+    property int talk: 0                    // while Talk runs: 1 listening, 2 waiting for the answer, 3 speaking
+    property string heard: ""               // what the server heard
     property string progress: ""            // what the job says, a line each
     property string answer: ""
     property int pending: 0                 // a server from a stick waits for a yes
@@ -38,6 +42,7 @@ Item {
     property int margin: 24
     Timer { interval: 1000; repeat: true; running: root.busy > 0; onTriggered: root.seconds += 1 }
     onBusyChanged: seconds = 0
+    onTalkChanged: seconds = 0
 
     Rectangle {
         x: root.placeX; y: root.placeY - root.banner
@@ -82,10 +87,21 @@ Item {
             Button { objectName: "test"; width: 180; label: root.busy === 1 ? "Testing" : "Test"; lit: root.busy === 1; live: root.configured && !root.busy && !root.pending; onTapped: root.tested() }
             Button { objectName: "load"; width: 260; label: "Load from USB"; lit: root.busy === 3; live: !root.busy && !root.pending; onTapped: root.loaded() }
         }
+        Button {
+            id: talkButton
+            objectName: "talk"
+            x: root.margin; y: Math.round(tools.y + tools.height + 10)
+            width: parent.width - 2 * root.margin
+            visible: root.configured
+            label: root.talk === 1 ? "Listening: tap when done" : root.talk === 2 ? "Thinking" : root.talk === 3 ? "Speaking: tap for quiet" : "Talk"
+            lit: root.busy === 4
+            live: root.busy === 4 ? root.talk !== 2 : !root.busy && !root.pending
+            onTapped: root.busy === 4 ? root.stopped() : root.talked()
+        }
         Column {
             id: asks
             objectName: "asks"
-            x: root.margin; y: Math.round(tools.y + tools.height + 10)
+            x: root.margin; y: Math.round((root.configured ? talkButton.y + talkButton.height : tools.y + tools.height) + 10)
             width: parent.width - 2 * root.margin
             spacing: 10
             Repeater {
@@ -116,8 +132,18 @@ Item {
                     objectName: "working"
                     width: parent.width
                     visible: root.busy > 0
-                    text: (root.busy === 2 ? "Waiting for the answer" : root.busy === 3 ? "Reading the stick" : "Testing") + ", " + root.seconds + " s"
+                    text: root.busy === 4 ? (root.talk === 1 ? "Speak now, " + root.seconds + " s" : root.talk === 2 ? "Waiting for the answer, " + root.seconds + " s" : "Reading the answer aloud")
+                        : (root.busy === 2 ? "Waiting for the answer" : root.busy === 3 ? "Reading the stick" : "Testing") + ", " + root.seconds + " s"
                     color: "#8ab8da"; font.pixelSize: 24
+                }
+                Text {
+                    objectName: "heard"
+                    width: parent.width
+                    visible: text !== ""
+                    text: root.heard
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: "#739fbf"; font.pixelSize: 26
                 }
                 Text {
                     objectName: "answer"

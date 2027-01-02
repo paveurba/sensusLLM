@@ -8,6 +8,8 @@
 
 kit/sim/ihu_app.py has the helpers and says what this cannot show."""
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -89,6 +91,70 @@ def question():
     return bad + ['no 401'] * ('does not accept the token' not in log) + secret(log)
 
 
+def mic_unit(name, args, mic, before=None):
+    """app.unit, but in tests/mic-sim.py: the kit's simulator with a car microphone that hears `mic`"""
+    root = app.out / name / 'root'
+    app.data(name).mkdir(parents=True, exist_ok=True)
+    (root / 'UH1').mkdir(exist_ok=True)
+    if before: before(root)
+    sim = Path(__file__).resolve().parent / 'mic-sim.py'
+    try: p = subprocess.run([str(sim), str(app.exe), '--id', hex(app.id), '--root', str(root), '--leftover', *args.split()],
+                            capture_output=True, text=True, timeout=600, env={**os.environ, 'KIT': str(KIT), 'MIC': mic})
+    except subprocess.TimeoutExpired: return '', ['it hangs']
+    log = p.stdout + p.stderr
+    with (app.out / name / 'log.txt').open('a') as f: f.write(log)
+    return log, [ln for ln in log.splitlines() if re.search('PROBLEM|ERROR|NOT |panick', ln)] + [f'exit code {p.returncode}'] * bool(p.returncode)
+
+
+def want(log, *texts):
+    """texts that the log must have, in this order"""
+    bad, at = [], 0
+    for t in texts:
+        i = log.find(t, at)
+        if i < 0: bad.append(f'no {t!r} in the log' + (', or not in its place' if t in log else ''))
+        else: at = i + len(t)
+    return bad
+
+
+def talk():
+    """Talk: the radio is made quiet, it listens until the driver has been quiet a while, sends it (here to a network that is not there), and gives the radio back"""
+    log, bad = mic_unit('talk', '--state 0.3,3 --signal 1,talked --net offline --exit-after 9', 'speech', saved('talk'))
+    bad += want(log, 'sim: the microphone opens on device', '[mic] speech begins at', 'sim: the microphone closes after',
+                '[llm] Heard ', '[llm] No connection', '[sound] the output is given back', 'sim: main.qml gets answer')
+    m = re.search(r'\[mic\] closed after (\d+) ms', log)
+    if m and not 3200 <= int(m[1]) <= 4600: bad.append(f'it stopped listening after {m[1]} ms, not some 1.2 s after the voice ended at 2.2 s')
+    return bad + secret(log)
+
+
+def talk_done():
+    """Done while it listens: what has been heard goes at once"""
+    log, bad = mic_unit('talk-done', '--state 0.3,3 --signal 1,talked --signal 2.6,stopped --net offline --exit-after 7', 'speech', saved('talk-done'))
+    bad += want(log, '[mic] speech begins at', '[llm] Heard 1.', '[llm] No connection', 'sim: main.qml gets answer')
+    return bad + secret(log)
+
+
+def talk_quiet():
+    """nobody speaks: it gives up after some seconds and asks the server nothing; a dead microphone is told"""
+    log, bad = mic_unit('talk-quiet', '--state 0.3,3 --signal 1,talked --exit-after 11', 'quiet', saved('talk-quiet'))
+    bad += want(log, "[voice] the car's music output for Talk: 1", '[sound] the output is given back', '[llm] Nothing was heard', 'sim: main.qml gets answer') + ['it went on the network'] * ('[llm] Heard' in log or 'did not answer' in log or 'DNS ' in log)
+    log2, bad2 = mic_unit('talk-dead', '--state 0.3,3 --signal 1,talked --exit-after 5', 'dead', saved('talk-dead'))
+    return bad + bad2 + want(log2, "[llm] The car's microphone gives no sound", 'sim: main.qml gets answer')
+
+
+def talk_no_mic():
+    """the kit's own simulator has no waveIn at all: as a unit without the microphone's functions, it says so"""
+    log, bad, _ = app.unit('talk-no-mic', '--state 0.3,3 --signal 1,talked --exit-after 4', before=saved('talk-no-mic'))
+    only_mic = all('stand-in has no waveIn' in b for b in bad if b.startswith('sim:'))
+    bad = [b for b in bad if 'stand-in has no waveIn' not in b and not (only_mic and b == 'exit code 1')]      # the simulator ends with 1 after a problem
+    return bad + want(log, "[llm] The car's microphone could not be opened", 'sim: main.qml gets answer')
+
+
+def talk_net():
+    """Talk to a real server with the token that is not real: the server's answer is told"""
+    log, bad = mic_unit('talk-net', '--state 0.3,3 --signal 1,talked --exit-after 60', 'speech', saved('talk-net'))
+    return bad + ['no word from the server'] * ('does not accept the token' not in log and 'no voice yet' not in log) + secret(log)
+
+
 def tap_question(p, i):
     """the question buttons come from a Repeater: Qt 6 gives them a place among the column's items, but no QObject parent for findChild"""
     from PySide6.QtCore import QPoint, Qt
@@ -104,7 +170,7 @@ def tap_question(p, i):
 def page():
     p = app.page()
     if p.bad: return p.result()
-    for s in ('tested', 'asked', 'loaded', 'chosen'): p.hear(s)
+    for s in ('tested', 'asked', 'loaded', 'chosen', 'talked', 'stopped'): p.hear(s)
     p.expect('at first', p.find('where').property('text').startswith('Needs your own sensusLLM server'), True)
     im = p.shot('tile')
     p.outside(im, (4, 600), (300, 315), (300, 900))
@@ -124,11 +190,27 @@ def page():
     tap_question(p, 1)
     p.expect('the second question', p.told[-1], ('asked', 1))
     p.shot('full')
+    p.tap('talk')
+    p.set('busy', 4); p.set('talk', 1)
+    p.expect('while it listens', p.find('talk').property('label'), 'Listening: tap when done')
+    p.tap('talk')
+    p.set('talk', 2)
+    p.tap('talk')                                         # nothing to stop while it waits for the answer
+    p.set('heard', 'Сколько километров от Риги до Вильнюса?')
+    p.set('answer', 'Около 300 километров по дороге, примерно четыре часа.')
+    p.set('talk', 3)
+    p.shot('talk')
+    p.tap('talk')
+    p.expect('told while talking', p.told[-3:], [('talked',), ('stopped',), ('stopped',)])
+    p.set('talk', 0); p.set('busy', 0)
+    p.place(10, 480, 748, 420, 0)
+    p.shot('talk-half')
     return p.result()
 
 
-jobs = {'nothing': nothing, 'usb': usb, 'refused': refused, 'words': app.words}
-if os.environ.get('NET'): jobs.update({'net': net, 'blocked': blocked, 'question': question})
+jobs = {'nothing': nothing, 'usb': usb, 'refused': refused, 'talk': talk, 'talk-done': talk_done, 'talk-quiet': talk_quiet, 'talk-no-mic': talk_no_mic,
+        'words': app.words}
+if os.environ.get('NET'): jobs.update({'net': net, 'blocked': blocked, 'question': question, 'talk-net': talk_net})
 results = app.together(jobs)
 results.update(app.usual())
 if not app.only or 'page' in app.only: results['page'] = page()     # last and here: Qt wants the first thread

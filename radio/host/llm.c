@@ -2,15 +2,20 @@
  * SensusLLM's program: the server and its token from a USB stick, a test of the way to the server, and a question to the agent there.
  *
  * Qt's thread (the page's signals, on_start, on_beat) starts a job; a second thread does it and only appends to `lines` and fills `answer`;
- * on_beat hands both to the page and, when the job is done, gives the unit's network back. The token never goes to the page, the log or the report. */
+ * on_beat hands both to the page and, when the job is done, gives the unit's network back. The token never goes to the page, the log or the report.
+ * Talk (voice.c): the car's microphone until the driver is quiet, the sound to the server's /v1/voice, the answer shown and then read aloud. */
 #include "tile.h"
 #include "log.h"
 #include "net/net.h"
+#include "voice.h"
+#include <ihu/ihu.h>
 
 enum { Q_MAX = 4, Q_LEN = 400 };
 typedef struct { char server[104], token[132], agent[16]; int questions; char q[Q_MAX][Q_LEN]; } Conf;
 enum { IDLE, RUNNING, DONE };
-enum { TEST = 1, ASK, LOAD };
+enum { TEST = 1, ASK, LOAD, TALK };
+enum { LISTENING = 1, THINKING, SPEAKING };                  /* what Talk is doing: the page's `talk` */
+enum { HEAD = 2048, SPEECH_MOST = 2600000 };                 /* room for the request before the sound; the spoken answer, about 54 s at 24 kHz */
 
 static Conf conf, pending;                 /* conf: written on Qt's thread while no job runs; pending: by the LOAD job */
 static int have_conf, have_pending;
@@ -23,6 +28,11 @@ static wchar_t answer[6000];
 static int answer_n, loaded_ok;
 static char wire[24 << 10];                /* the request, then the answer: the job's alone */
 static char text[8 << 10];                 /* a file */
+static short recorded[HEAD / 2 + VOICE_MOST_S * VOICE_RATE];  /* the request's head, then the sound right after it */
+static volatile int talk_stage, stop_listening, stop_speaking;
+static int talk_shown;
+static wchar_t heard[800];                 /* what the server heard */
+static volatile int heard_n, answer_ready;
 
 /* ---- small things without a C library ---- */
 
@@ -333,10 +343,12 @@ static void start(int what, int q)
   if (what != LOAD && !have_conf) return;
   if (what == ASK && (q < 0 || q >= conf.questions)) return;
   lines_n = lines_shown = 0;
-  answer_n = 0;
+  answer_n = 0; heard_n = 0; answer_ready = 0;
+  stop_listening = stop_speaking = 0;
+  talk_stage = what == TALK ? LISTENING : 0;
   kind = what; which = q;
   tile_set_text("progress", L"", 0);
-  if (what != LOAD) tile_set_text("answer", L"", 0);
+  if (what != LOAD) { tile_set_text("answer", L"", 0); tile_set_text("heard", L"", 0); }
   unit_asked = what != LOAD && net_ask(conf.server);
   __atomic_store_n(&state, RUNNING, __ATOMIC_RELEASE);
   tile_set("busy", what);
@@ -348,6 +360,14 @@ static void start(int what, int q)
 void llm_test(void) { start(TEST, 0); }
 void llm_ask(int q) { start(ASK, q); }
 void llm_load(void) { start(LOAD, 0); }
+void llm_talk(void) { start(TALK, 0); }
+/* while it listens: the driver has finished, the sound goes now; while it speaks: quiet */
+void llm_stop(void)
+{
+  if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != RUNNING || kind != TALK) return;
+  if (talk_stage == LISTENING) stop_listening = 1;
+  else if (talk_stage == SPEAKING) stop_speaking = 1;
+}
 void llm_choose(int yes)
 {
   if (!have_pending || __atomic_load_n(&state, __ATOMIC_ACQUIRE) != IDLE) return;
@@ -388,10 +408,18 @@ void on_beat(void)
   int s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
   unsigned n = __atomic_load_n(&lines_n, __ATOMIC_ACQUIRE);
   if (n != lines_shown) { lines_shown = n; tile_set_text("progress", lines, (int)n); }
+  int stage = __atomic_load_n(&talk_stage, __ATOMIC_ACQUIRE);
+  if (stage != talk_shown) { talk_shown = stage; tile_set("talk", stage); }
+  if (__atomic_load_n(&answer_ready, __ATOMIC_ACQUIRE) == 1) {   /* Talk shows what was heard and the answer before it speaks */
+    answer_ready = 2;
+    tile_set_text("heard", heard, heard_n);
+    tile_set_text("answer", answer, answer_n);
+  }
   if (s != DONE) return;
   if (unit_asked) net_give_back();
   unit_asked = 0;
-  if (kind == ASK) tile_set_text("answer", answer, answer_n);
+  if (kind == ASK || (kind == TALK && answer_ready != 2)) { tile_set_text("answer", answer, answer_n); tile_set_text("heard", heard, heard_n); }
+  talk_stage = 0; talk_shown = 0; tile_set("talk", 0);
   if (kind == LOAD && loaded_ok) {
     wchar_t w[110];
     wide(w, 110, pending.server);
@@ -506,33 +534,34 @@ static int content_length(const char *head, unsigned n)
 }
 /* the request in `wire`, the answer back in it: the status, and the body */
 typedef struct { int status, tls; unsigned got, tls_ms, ms; const char *body; unsigned body_n; } Reply;
-static void request(Way *w, const char *method, const char *path, int auth, const char *body, unsigned body_n, unsigned seconds, Reply *r)
+/* the head of a request: the line, the host, the token if `auth`, and for a body its kind and length */
+static void head(Out *o, const char *method, const char *path, int auth, const char *type, unsigned body_n)
 {
-  static char req[4096];
-  Out o = { req, 0, sizeof req };
+  puts_(o, method); puts_(o, " "); puts_(o, path); puts_(o, " HTTP/1.0\r\nHost: "); puts_(o, conf.server);
+  puts_(o, "\r\nUser-Agent: SensusLLM/0.1\r\nAccept-Encoding: identity\r\n");
+  if (auth) { puts_(o, "Authorization: Bearer "); puts_(o, conf.token); puts_(o, "\r\n"); }
+  if (type) { puts_(o, "Content-Type: "); puts_(o, type); puts_(o, "\r\nContent-Length: "); putu(o, body_n); puts_(o, "\r\n"); }
+  puts_(o, "\r\n");
+}
+/* sends req[0..req_n), the answer into buf (max bytes, one kept for a 0) */
+static void exchange(Way *w, const char *req, unsigned req_n, unsigned seconds, Reply *r, char *buf, unsigned max)
+{
   unsigned a, c;
   r->status = 0; r->tls = 0; r->got = 0; r->body = 0; r->body_n = 0; r->ms = 0;
   int s = connect_to(w, &a, &c);
   if (s < 0) { r->status = -1; return; }
-  puts_(&o, method); puts_(&o, " "); puts_(&o, path); puts_(&o, " HTTP/1.0\r\nHost: "); puts_(&o, conf.server);
-  puts_(&o, "\r\nUser-Agent: SensusLLM/0.1\r\nAccept-Encoding: identity\r\n");
-  if (auth) { puts_(&o, "Authorization: Bearer "); puts_(&o, conf.token); puts_(&o, "\r\n"); }
-  if (body) { puts_(&o, "Content-Type: application/json\r\nContent-Length: "); putu(&o, body_n); puts_(&o, "\r\n"); }
-  puts_(&o, "\r\n");
-  if (body) put(&o, body, body_n);
   DWORD start = GetTickCount();
-  r->tls = net_request(s, conf.server, req, o.n, seconds, wire, sizeof wire - 1, &r->got, &r->tls_ms);
+  r->tls = net_request(s, conf.server, req, req_n, seconds, buf, max - 1, &r->got, &r->tls_ms);
   r->ms = GetTickCount() - start;
-  for (unsigned i = 0; i < o.n; i++) req[i] = 0;          /* the token stays nowhere it is not needed */
-  wire[r->got] = 0;
-  const char *h = find(wire, r->got, "\r\n\r\n");
-  if (h && r->got > 12 && same(wire, "HTTP/1.", 7) && wire[8] == ' ' && wire[12] == ' ' && wire[9] >= '1' && wire[9] <= '5' && wire[10] >= '0' && wire[10] <= '9' && wire[11] >= '0' && wire[11] <= '9') {
-    r->status = (wire[9] - '0') * 100 + (wire[10] - '0') * 10 + (wire[11] - '0');
-    r->body = h + 4; r->body_n = r->got - (unsigned)(r->body - wire);
+  buf[r->got] = 0;
+  const char *h = find(buf, r->got, "\r\n\r\n");
+  if (h && r->got > 12 && same(buf, "HTTP/1.", 7) && buf[8] == ' ' && buf[12] == ' ' && buf[9] >= '1' && buf[9] <= '5' && buf[10] >= '0' && buf[10] <= '9' && buf[11] >= '0' && buf[11] <= '9') {
+    r->status = (buf[9] - '0') * 100 + (buf[10] - '0') * 10 + (buf[11] - '0');
+    r->body = h + 4; r->body_n = r->got - (unsigned)(r->body - buf);
   }
   /* The answer counts only when it is whole: as long as its Content-Length, or, without one, ended by TLS's goodbye (HTTP/1.0 ends a body by closing) */
-  int whole = 0, length = r->body ? content_length(wire, (unsigned)(h - wire)) : -1;
-  if (r->got >= sizeof wire - 1) say(L"The answer is longer than the app can take.");
+  int whole = 0, length = r->body ? content_length(buf, (unsigned)(h - buf)) : -1;
+  if (r->got >= max - 1) say(L"The answer is longer than the app can take.");
   else if (r->body && (r->tls == 0 || r->tls == 31)) whole = length >= 0 ? (unsigned)length == r->body_n : r->tls == 0;
   if (!whole) {
     if (r->tls == NET_TIMEOUT) SAY(L"No answer in %u s (TLS handshake and request %u ms).", seconds, r->tls_ms);
@@ -544,6 +573,15 @@ static void request(Way *w, const char *method, const char *path, int auth, cons
     else SAY(L"The answer came incomplete (%u bytes).", r->got);
     r->status = -1; r->body = 0; r->body_n = 0;
   }
+}
+static void request(Way *w, const char *method, const char *path, int auth, const char *body, unsigned body_n, unsigned seconds, Reply *r)
+{
+  static char req[4096];
+  Out o = { req, 0, sizeof req };
+  head(&o, method, path, auth, body ? "application/json" : 0, body_n);
+  if (body) put(&o, body, body_n);
+  exchange(w, req, o.n, seconds, r, wire, sizeof wire);
+  for (unsigned i = 0; i < o.n; i++) req[i] = 0;          /* the token stays nowhere it is not needed */
 }
 static void report(const wchar_t *what)
 {
@@ -652,11 +690,102 @@ static void ask(void)
   if (answer_n < 0) answer_n = 0;
   report(L"question");
 }
+static unsigned jnumber(const char *s, unsigned n, const char *key)
+{
+  const char *ve, *v = jfield(s, s + n, key, &ve);
+  unsigned x = 0;
+  for (; v && v < ve && *v >= '0' && *v <= '9' && x < 100000000u; v++) x = x * 10 + (unsigned)(*v - '0');
+  return x;
+}
+static void server_said(const Reply *r)
+{
+  int n = r->body ? json_text(r->body, r->body_n, "error", answer, 300) : -1;
+  if (n > 0) SAY(L"The server answers %d: %s", r->status, answer);
+  else SAY(L"The server answers %d.", r->status);
+  answer_n = 0;
+}
+static void talk(void)
+{
+  short *sound = recorded + HEAD / 2;
+  unsigned got = 0;
+  VoiceHeard h;
+  voice_hush();                                          /* the radio is quiet while it listens, thinks and speaks */
+  say(L"Listening: speak now, or tap Done.");
+  int e = voice_record(sound, VOICE_MOST_S * VOICE_RATE, &got, &stop_listening, &h);
+  if (e != VOICE_OK && !(e == VOICE_NOTHING && stop_listening)) voice_release();
+  if (e == VOICE_NO_MIC) { say(L"The car's microphone could not be opened."); report(L"talk"); return; }
+  if (e == VOICE_SILENT_MIC) { say(L"The car's microphone gives no sound."); report(L"talk"); return; }
+  if (e == VOICE_NOTHING && !stop_listening) { say(L"Nothing was heard. Tap Talk and speak."); return; }
+  if (got < VOICE_RATE / 2) { voice_release(); say(L"That was too short."); return; }
+  SAY(L"Heard %u.%u s, the loudest %d of 32767 (raised %d).", got / VOICE_RATE, got % VOICE_RATE * 10 / VOICE_RATE, h.peak, h.raised);
+  __atomic_store_n(&talk_stage, THINKING, __ATOMIC_RELEASE);
+  /* the head goes right before the sound, so that the two leave as one */
+  static char top[HEAD];
+  char path[64];
+  Out p = { path, 0, sizeof path };
+  puts_(&p, "/v1/voice?agent="); puts_(&p, conf.agent);
+  Out o = { top, 0, sizeof top };
+  head(&o, "POST", path, 1, "application/octet-stream", got * 2);
+  char *req = (char *)sound - o.n;
+  for (unsigned i = 0; i < o.n; i++) req[i] = top[i];
+  Way w;
+  open_way(&w);
+  Reply r;
+  exchange(&w, req, o.n + got * 2, 230, &r, wire, sizeof wire);
+  for (unsigned i = 0; i < o.n; i++) req[i] = top[i] = 0; /* the token stays nowhere it is not needed */
+  if (r.body && (r.status == 200 || r.status == 502 || r.status == 503)) {
+    heard_n = json_text(r.body, r.body_n, "question", heard, (int)(sizeof heard / sizeof *heard));
+    if (heard_n < 0) heard_n = 0;
+  }
+  if (r.status == 200 && r.body) {
+    answer_n = json_text(r.body, r.body_n, "answer", answer, (int)(sizeof answer / sizeof *answer));
+    if (answer_n < 0) answer_n = 0;
+    char id[40];
+    wchar_t wid[40];
+    int idn = json_text(r.body, r.body_n, "audio", wid, 40);
+    unsigned rate = jnumber(r.body, r.body_n, "rate"), bytes = jnumber(r.body, r.body_n, "bytes");
+    SAY(L"Heard %d letters, answered %d, in %u ms.", heard_n, answer_n, r.ms);
+    __atomic_store_n(&answer_ready, 1, __ATOMIC_RELEASE);
+    if (idn <= 0 || idn > 32) {
+      int m = json_text(r.body, r.body_n, "audio_error", wid, 40);
+      SAY(L"No spoken answer%s%s.", m > 0 ? L": " : L"", m > 0 ? wid : L"");
+    } else if (bytes > SPEECH_MOST || rate < 8000 || rate > 48000) SAY(L"The spoken answer is too long for the unit (%u bytes): read it.", bytes);
+    else {
+      for (int i = 0; i <= idn; i++) id[i] = (char)wid[i];
+      Out q = { path, 0, sizeof path };
+      puts_(&q, "/v1/audio/"); puts_(&q, id);
+      static char req2[1024];
+      Out o2 = { req2, 0, sizeof req2 };
+      head(&o2, "GET", path, 1, 0, 0);
+      char *speech = ihu_alloc(bytes + 2048);
+      if (!speech) say(L"Not enough memory for the spoken answer.");
+      else {
+        exchange(&w, req2, o2.n, 60, &r, speech, bytes + 2048);
+        for (unsigned i = 0; i < o2.n; i++) req2[i] = 0;
+        if (r.status == 200 && r.body && r.body_n >= 2) {
+          __atomic_store_n(&talk_stage, SPEAKING, __ATOMIC_RELEASE);
+          int played = voice_play((const unsigned char *)r.body, r.body_n, (int)rate, &stop_speaking);
+          if (played < 0) say(L"The car plays another source now: the answer is on the screen.");
+          else if (!played) say(L"The car's sound output could not be opened: the answer is on the screen.");
+        } else if (r.status > 0) SAY(L"The spoken answer: the server answers %d.", r.status);
+        ihu_free(speech);
+      }
+    }
+  } else if (r.status == 401) say(L"The server does not accept the token: look at token= in sensusllm.conf and CAR_TOKENS on the server.");
+  else if (r.status == 422) say(L"The server heard no words. Try again, a little closer or louder.");
+  else if (r.status == 429) say(L"The server says: too many questions now. Wait a minute.");
+  else if (r.status == 404) say(L"This server has no voice yet: it needs a newer sensusLLM server.");
+  else if (r.status > 0) server_said(&r);
+  voice_release();
+  close_way(&w);
+  report(L"talk");
+}
 static DWORD work(void *arg)
 {
   (void)arg;
   if (kind == TEST) test();
   else if (kind == ASK) ask();
+  else if (kind == TALK) talk();
   else load();
   __atomic_store_n(&state, DONE, __ATOMIC_RELEASE);
   return 0;

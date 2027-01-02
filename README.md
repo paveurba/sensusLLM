@@ -56,6 +56,8 @@ All calls except `/health` need `Authorization: Bearer <token>`.
 | `GET /v1/agents` | each agent: installed, version, credentials set (never the credentials), model |
 | `POST /v1/ask` `{"agent":"claude","question":"..."}` | `{"agent","answer","ms"}`; or `{"error","kind"}` with 502 when the agent fails (only the kind, such as `credentials` or `timeout`, never the CLI's own output), 503 when another question runs longer than `QUEUE_WAIT_SECONDS` or the agent is not enabled, 429 over the limits |
 | `POST /v1/check` | per agent: does its API answer this server (or a Cloudflare check), and a one-word test answer |
+| `POST /v1/voice?agent=claude` with the raw sound as the body: 16 kHz, 16-bit little-endian mono PCM, 0.25 to 30 s | Talk: Gemini writes down what was said, the agent answers it, Gemini reads the answer aloud (the first 600 letters). `{"question","answer","agent","audio","rate","bytes","ms":{"hear","ask","speak"}}`; `audio_error` in place of `audio` when only the speaking failed; 422 when no words were heard, 503 without `GEMINI_API_KEY` |
+| `GET /v1/audio/{audio}` | the spoken answer as raw PCM (`audio/L16;rate=24000;channels=1`), for 5 minutes and only with the token that asked |
 
 ### Put it on the internet
 
@@ -63,7 +65,7 @@ The car reaches the server only over HTTPS on port 443, with a certificate that 
 
 1. A DNS name for the server, such as `llm.example.com`, with an A record to its address.
 2. The certificate first, since nginx refuses an HTTPS server whose certificate does not exist yet. Use either `certbot certonly --standalone -d YOUR.NAME` while nothing listens on port 80, or, with nginx already running, a site that is only the example's first `server` block (port 80, `/.well-known/acme-challenge/` from `/var/www/certbot`) and then `certbot certonly --webroot -w /var/www/certbot -d YOUR.NAME`.
-3. Then the whole site: `sed s/llm.example.com/YOUR.NAME/g deploy/nginx.conf.example > /etc/nginx/sites-enabled/YOUR.NAME` (it keeps TLS 1.2 on, limits requests, and serves only `/health`, `/v1/` and `/files/`). Create `/etc/nginx/sensusllm-logs.conf` as in "The radio's logs" below, or remove its `include` and `/files/` block. Then `nginx -t && systemctl reload nginx`. Certbot renews a certificate by itself the way it was made: the webroot way keeps working behind nginx, while a standalone one needs `certbot reconfigure --cert-name YOUR.NAME --webroot -w /var/www/certbot` once nginx runs.
+3. Then the whole site: `sed s/llm.example.com/YOUR.NAME/g deploy/nginx.conf.example > /etc/nginx/sites-enabled/YOUR.NAME` (it keeps TLS 1.2 on, limits requests, and serves only `/health`, `/v1/` and `/files/`; `/v1/voice` takes up to 1 MB and waits up to 240 s, the rest 32 KB and 150 s). Create `/etc/nginx/sensusllm-logs.conf` as in "The radio's logs" below, or remove its `include` and `/files/` block. Then `nginx -t && systemctl reload nginx`. Certbot renews a certificate by itself the way it was made: the webroot way keeps working behind nginx, while a standalone one needs `certbot reconfigure --cert-name YOUR.NAME --webroot -w /var/www/certbot` once nginx runs.
 4. Check from another computer: `curl https://YOUR.NAME/health` gives `{"ok":true}`, and `curl https://YOUR.NAME/v1/agents` without a token gives 401.
 
 Give each car a token of its own in `CAR_TOKENS`, and remove a token when its car or stick is lost.
@@ -75,6 +77,7 @@ Give each car a token of its own in `CAR_TOKENS`, and remove a token when its ca
 | Claude Code | `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (made on a computer where claude.ai opens: it answers some data-centre addresses, e.g. DigitalOcean, with a Cloudflare check) |
 | Gemini CLI | `GEMINI_API_KEY` |
 | Codex | `CODEX_API_KEY`, or a ChatGPT login: copy `auth.json` from `codex login` into the `codex-home` volume |
+| Voice (Talk), for every agent | `GEMINI_API_KEY` from [aistudio.google.com/apikey](https://aistudio.google.com/apikey): Gemini hears the driver and reads the answer aloud. The sound and the answer go to Google; on the free tier Google may use them to improve its products. `GEMINI_STT_MODEL`, `GEMINI_TTS_MODEL` and `GEMINI_VOICE` choose the models and the voice |
 
 ### The radio's logs
 

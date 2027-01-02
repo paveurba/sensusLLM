@@ -93,6 +93,9 @@ type server struct {
 
 	mu    sync.Mutex
 	usage map[string]*use // token id → what it used
+
+	voice voiceConfig // voice.go
+	audio audioStore
 }
 
 type use struct {
@@ -334,12 +337,14 @@ func main() {
 	if len(cfg.tokens) == 0 {
 		log.Fatal("CAR_TOKENS is empty (each token needs at least 24 characters): set it in .env")
 	}
-	s := &server{cfg: cfg}
+	s := &server{cfg: cfg, voice: loadVoiceConfig()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) })
 	mux.HandleFunc("GET /v1/agents", s.auth(s.handleAgents))
 	mux.HandleFunc("POST /v1/ask", s.auth(s.handleAsk))
 	mux.HandleFunc("POST /v1/check", s.auth(s.handleCheck))
+	mux.HandleFunc("POST /v1/voice", s.auth(s.handleVoice))
+	mux.HandleFunc("GET /v1/audio/{id}", s.auth(s.handleAudio))
 	srv := &http.Server{Addr: cfg.listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 10 * time.Minute}
 	names := []string{}
 	for _, a := range agents {
@@ -347,6 +352,6 @@ func main() {
 			names = append(names, a.name)
 		}
 	}
-	log.Printf("sensusLLM pilot on %s, %d token(s), agents enabled with credentials: %v", cfg.listen, len(cfg.tokens), names)
+	log.Printf("sensusLLM pilot on %s, %d token(s), agents enabled with credentials: %v, voice: %v", cfg.listen, len(cfg.tokens), names, s.voice.key != "")
 	log.Fatal(srv.ListenAndServe())
 }
