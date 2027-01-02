@@ -2,7 +2,7 @@
 
 The radio's side of [sensusLLM](../README.md): a tile app for the Volvo Sensus head unit (IHU, Windows Embedded Compact 7 with Qt 5.1). It asks an AI agent on **your own** sensusLLM server and shows the answer. **Without such a server and its token it does nothing**: set up `server/` first ([README](../README.md#run-the-pilot-server)). It can also test the way to the server, step by step.
 
-**0.1.1-beta, simulator only.** Nobody has tried it in a car yet. It is pilot milestone 2 of [docs/plan.md](../docs/plan.md): it measures. It does not listen, speak, or control the radio yet.
+**0.2.0-beta.** The fixed questions have run in a car (IHU 3.2, with 0.1.1-beta). Talk is new and has run in the simulator only. It is a pilot ([docs/plan.md](../docs/plan.md)) and does not control the radio yet.
 
 > [!CAUTION]
 > Unofficial software can damage the head unit; you use this at your own risk. Use it only while parked.

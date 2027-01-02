@@ -5,17 +5,27 @@
     {
       "id": "0x0000006C",
       "name": "SensusLLM",
-      "version": "0.1.1-beta",
-      "versionCode": 2,
-      "summary": "Beta, not yet tried in a car. Does nothing by itself: needs your own sensusLLM server (github.com/paveurba/sensusLLM) and its token on a USB stick. Then asks Claude and tests the connection.",
+      "version": "0.2.0-beta",
+      "versionCode": 3,
+      "summary": "Beta. Does nothing by itself: needs your own sensusLLM server (github.com/paveurba/sensusLLM) and its token on a USB stick. Then asks Claude with fixed questions, or by voice with Talk (new, not yet tried in a car).",
       "author": "paveurba",
-      "url": "packages/0x0000006C-0.1.1-beta.zip",
-      "size": 109763,
-      "sha256": "ac865abbdc668f31b441a80049614242cd00bb1fd44e05bd64da422537e91f9e",
+      "url": "packages/0x0000006C-0.2.0-beta.zip",
+      "size": 117605,
+      "sha256": "3e83be9273763e41a8c48592bfdeb7ab0d7113f103d2a8b87b1bf73ed08e37ef",
       "ihu": [
         "3.2"
       ],
       "versions": [
+        {
+          "version": "0.1.1-beta",
+          "versionCode": 2,
+          "url": "packages/0x0000006C-0.1.1-beta.zip",
+          "size": 109763,
+          "sha256": "ac865abbdc668f31b441a80049614242cd00bb1fd44e05bd64da422537e91f9e",
+          "ihu": [
+            "3.2"
+          ]
+        },
         {
           "version": "0.1.0-beta",
           "versionCode": 1,
