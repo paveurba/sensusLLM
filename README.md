@@ -77,7 +77,7 @@ Give each car a token of its own in `CAR_TOKENS`, and remove a token when its ca
 | Claude Code | `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (made on a computer where claude.ai opens: it answers some data-centre addresses, e.g. DigitalOcean, with a Cloudflare check) |
 | Gemini CLI | `GEMINI_API_KEY` |
 | Codex | `CODEX_API_KEY`, or a ChatGPT login: copy `auth.json` from `codex login` into the `codex-home` volume |
-| Voice (Talk), for every agent | `GEMINI_API_KEY` from [aistudio.google.com/apikey](https://aistudio.google.com/apikey): Gemini hears the driver and reads the answer aloud. The sound and the answer go to Google; on the free tier Google may use them to improve its products. `GEMINI_STT_MODEL`, `GEMINI_TTS_MODEL` and `GEMINI_VOICE` choose the models and the voice |
+| Voice (Talk), for every agent | `GEMINI_API_KEY` from [aistudio.google.com/apikey](https://aistudio.google.com/apikey): Gemini hears the driver and reads the answer aloud. The sound and the answer go to Google; on the free tier Google may use them to improve its products. `GEMINI_STT_MODEL`, `GEMINI_TTS_MODEL` and `GEMINI_VOICE` choose the models and the voice. A Google One / Gemini subscription gives no API key. `tools/set-key.sh root@YOUR.SERVER` asks for the key hidden, checks it with Google, writes it into `.env` and restarts the server |
 
 ### The radio's logs
 
